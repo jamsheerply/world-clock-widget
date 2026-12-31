@@ -18,8 +18,8 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("World Clock")]
 [assembly: AssemblyProduct("World Clock")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 class Clock
 {
@@ -42,6 +42,8 @@ static class Settings
 {
     static readonly string Folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), Program.Name);
     static readonly string FilePath = Path.Combine(Folder, "clocks.txt");  // one "label|time zone ID" per line
+
+    static readonly string PositionPath = Path.Combine(Folder, "position.txt");  // "left|top", only once the clock has been dragged
 
     public static bool Exist { get { return File.Exists(FilePath); } }
 
@@ -72,9 +74,33 @@ static class Settings
         File.WriteAllLines(FilePath, clocks.Select(c => c.Label + "|" + c.ZoneId));
     }
 
+    // Where the user dragged the clock to, or null for the default corner
+    public static Point? Position
+    {
+        get
+        {
+            if (!File.Exists(PositionPath)) return null;
+            var parts = File.ReadAllText(PositionPath).Split('|');
+            double left, top;
+            if (parts.Length == 2
+                && double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out left)
+                && double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out top))
+                return new Point(left, top);
+            return null;
+        }
+        set
+        {
+            if (value == null) { if (File.Exists(PositionPath)) File.Delete(PositionPath); return; }
+            Directory.CreateDirectory(Folder);
+            File.WriteAllText(PositionPath, string.Format(CultureInfo.InvariantCulture, "{0}|{1}", value.Value.X, value.Value.Y));
+        }
+    }
+
     public static void Delete()
     {
+        if (!Directory.Exists(Folder)) return;
         File.Delete(FilePath);
+        File.Delete(PositionPath);
         if (Directory.Exists(Folder) && !Directory.EnumerateFileSystemEntries(Folder).Any()) Directory.Delete(Folder);
     }
 }
@@ -252,7 +278,10 @@ class ClockWindow : Window
         ResizeMode = ResizeMode.NoResize;
         SizeToContent = SizeToContent.WidthAndHeight;
         FontFamily = new FontFamily("Segoe UI");
-        Content = new Border { Background = Brush("#F01E2430"), CornerRadius = new CornerRadius(12), Padding = new Thickness(16, 10, 16, 10), Child = grid };
+        var layers = new Grid();
+        layers.Children.Add(new Border { Background = Brush("#F01E2430"), CornerRadius = new CornerRadius(12), Padding = new Thickness(16, 10, 30, 10), Child = grid });
+        layers.Children.Add(HideButton());
+        Content = layers;
 
         for (int i = 0; i < 3; i++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         ShowClocks(Settings.Load());
@@ -262,8 +291,39 @@ class ClockWindow : Window
         AddItem(menu, "Hide clock", Hide);
         AddItem(menu, "Exit", Close);
         ContextMenu = menu;
-        MouseLeftButtonDown += (s, e) => DragMove();
-        ContentRendered += (s, e) => ResetPosition();
+        MouseLeftButtonDown += (s, e) =>
+        {
+            double left = Left, top = Top;
+            DragMove();  // returns when the mouse button is released
+            if (Left != left || Top != top) Settings.Position = new Point(Left, Top);
+        };
+        ContentRendered += (s, e) => PlaceClock();
+    }
+
+    // Small button in the top right corner: one click gets the clock out of the way
+    Button HideButton()
+    {
+        var face = new FrameworkElementFactory(typeof(Border));
+        face.SetValue(Border.CornerRadiusProperty, new CornerRadius(6));
+        face.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
+        var text = new FrameworkElementFactory(typeof(ContentPresenter));
+        text.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Center);
+        text.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
+        face.AppendChild(text);
+
+        var button = new Button
+        {
+            Content = "\u2715", FontSize = 11, Width = 22, Height = 22, Margin = new Thickness(0, 5, 5, 0), Focusable = false,
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
+            Foreground = Brush("#B8C2D3"), Background = Brushes.Transparent, Cursor = System.Windows.Input.Cursors.Hand,
+            ToolTip = "Hide clock (click the tray icon to show it again)",
+            Template = new ControlTemplate(typeof(Button)) { VisualTree = face }
+        };
+        System.Windows.Automation.AutomationProperties.SetName(button, "Hide clock");
+        button.MouseEnter += (s, e) => button.Background = Brush("#40FFFFFF");
+        button.MouseLeave += (s, e) => button.Background = Brushes.Transparent;
+        button.Click += (s, e) => Hide();
+        return button;
     }
 
     static void AddItem(ContextMenu menu, string text, Action click)
@@ -321,7 +381,27 @@ class ClockWindow : Window
 
     public void ShowClock() { Show(); WindowState = WindowState.Normal; Activate(); }
 
-    public void ResetPosition()
+    public void ToggleClock() { if (IsVisible) Hide(); else ShowClock(); }
+
+    void PlaceClock()
+    {
+        UpdateLayout();
+        var saved = Settings.Position;
+        var screens = new Rect(SystemParameters.VirtualScreenLeft, SystemParameters.VirtualScreenTop,
+            SystemParameters.VirtualScreenWidth, SystemParameters.VirtualScreenHeight);
+        // Ignore a saved place that is off screen, e.g. after unplugging a monitor
+        if (saved != null && screens.Contains(new Rect(saved.Value, new Size(ActualWidth, ActualHeight))))
+        {
+            Left = saved.Value.X;
+            Top = saved.Value.Y;
+            return;
+        }
+        MoveToCorner();
+    }
+
+    public void ResetPosition() { Settings.Position = null; MoveToCorner(); }
+
+    void MoveToCorner()
     {
         UpdateLayout();
         Left = SystemParameters.WorkArea.Right - ActualWidth - 16;
@@ -339,7 +419,7 @@ class ClockWindow : Window
             Settings.Save(chosen);
             ShowClocks(chosen);
             ShowClock();
-            ResetPosition();
+            PlaceClock();
         }
         finally { chooser = null; }
     }
@@ -424,7 +504,7 @@ static class Program
                 tray.Icon = new System.Drawing.Icon(icon, Forms.SystemInformation.SmallIconSize);
                 tray.Text = Name;
                 tray.ContextMenuStrip = menu;
-                tray.MouseClick += (s, e) => { if (e.Button == Forms.MouseButtons.Left) window.ShowClock(); };
+                tray.MouseClick += (s, e) => { if (e.Button == Forms.MouseButtons.Left) window.ToggleClock(); };
                 tray.Visible = true;
 
                 var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };

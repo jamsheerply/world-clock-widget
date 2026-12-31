@@ -4,7 +4,8 @@ A small floating clock for Windows that shows the time in several places at once
 
 ![World Clock showing India and local time](screenshot.png)
 
-- Stays on top of other windows; drag it anywhere
+- Stays on top of other windows; drag it anywhere and it remembers the place
+- In the way? Click **✕** on the clock to hide it, and click the tray icon to bring it back
 - Choose any time zones and give them your own names, such as "Mum" or "Office"
 - Adjusts for summer time automatically
 - Lives in the tray, near the Windows clock
@@ -24,7 +25,7 @@ Works on Windows 10 and 11. There is nothing else to install.
 
 ## Use
 
-Click the blue clock icon in the tray to show the clock. If you can't see the icon, click the **^** arrow on the taskbar first. Right-click the icon for the menu:
+Click the blue clock icon in the tray to show or hide the clock. If you can't see the icon, click the **^** arrow on the taskbar first. Right-click the icon for the menu:
 
 | Menu item | What it does |
 |---|---|
