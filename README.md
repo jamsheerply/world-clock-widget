@@ -5,8 +5,10 @@ A small floating clock for Windows that shows the time in several places at once
 ![World Clock showing India and local time](screenshot.png)
 
 - Stays on top of other windows; drag it anywhere and it remembers the place
-- In the way? Click **✕** on the clock to hide it, and click the tray icon to bring it back
+- In the way? Click **✕** on the clock to hide it. It comes back by itself after 5 minutes, or a time you choose
+- Shows on every screen if you have more than one (or only the main one, if you prefer)
 - Choose any time zones and give them your own names, such as "Mum" or "Office"
+- Shows just the time, or the place name, day and month too; point at the clock to see whatever is hidden
 - Adjusts for summer time automatically
 - Lives in the tray, near the Windows clock
 - One small `.exe`: no administrator rights, no internet access, no tracking
@@ -29,9 +31,9 @@ Click the blue clock icon in the tray to show or hide the clock. If you can't se
 
 | Menu item | What it does |
 |---|---|
-| Show clock / Hide clock | Shows or hides it; it keeps running in the tray |
-| Reset position | Moves it back to the bottom right of the screen |
-| Choose clocks... | Add, remove or reorder time zones |
+| Show clock / Hide clock | Shows or hides it; a hidden clock keeps running in the tray |
+| Reset position | Moves it back to the bottom right of each screen |
+| Settings... | Add, remove or reorder time zones, show or hide names and dates, and choose how many seconds or minutes a hidden clock stays away (or untick it to keep it hidden). You can also turn off showing a clock on every screen |
 | Open when I sign in | Turns automatic start on or off (installed version only) |
 | Exit | Closes it completely |
 

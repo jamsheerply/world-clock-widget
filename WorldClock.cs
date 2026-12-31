@@ -7,6 +7,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
@@ -18,15 +19,14 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("World Clock")]
 [assembly: AssemblyProduct("World Clock")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 class Clock
 {
     public const string LocalId = "local";  // follows whatever time zone the PC is set to
     public string Label;
     public string ZoneId;
-    public TextBlock Time, Day;
 
     public TimeZoneInfo Zone
     {
@@ -43,7 +43,55 @@ static class Settings
     static readonly string Folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), Program.Name);
     static readonly string FilePath = Path.Combine(Folder, "clocks.txt");  // one "label|time zone ID" per line
 
-    static readonly string PositionPath = Path.Combine(Folder, "position.txt");  // "left|top", only once the clock has been dragged
+    static readonly string PositionPath = Path.Combine(Folder, "position.txt");  // one "left|top" per screen where the clock was dragged
+
+    static readonly string ShowAgainPath = Path.Combine(Folder, "show-again-seconds.txt");
+    static readonly string EveryScreenPath = Path.Combine(Folder, "every-screen.txt");  // "yes" or "no"
+    static readonly string DatePath = Path.Combine(Folder, "date.txt");
+    static readonly string NamesPath = Path.Combine(Folder, "names.txt");  // "yes" or "no"
+    public const int MaxShowAgainSeconds = 24 * 60 * 60;
+
+    // Seconds until a hidden clock comes back by itself; 0 means it stays hidden
+    public static int ShowAgainSeconds
+    {
+        get
+        {
+            int seconds;
+            if (File.Exists(ShowAgainPath) && int.TryParse(File.ReadAllText(ShowAgainPath), out seconds)
+                && seconds >= 0 && seconds <= MaxShowAgainSeconds) return seconds;
+            return 5 * 60;
+        }
+        set
+        {
+            Directory.CreateDirectory(Folder);
+            File.WriteAllText(ShowAgainPath, value.ToString(CultureInfo.InvariantCulture));
+        }
+    }
+
+    // What to show next to the time: a .NET date format, or "" for the time only
+    public static readonly string[] DateFormats = { "", "ddd d", "ddd d MMM" };
+
+    public static string DateFormat
+    {
+        get
+        {
+            string saved = File.Exists(DatePath) ? File.ReadAllText(DatePath).Trim() : "";
+            return DateFormats.Contains(saved) ? saved : "";
+        }
+        set { Directory.CreateDirectory(Folder); File.WriteAllText(DatePath, value); }
+    }
+
+    public static bool ShowNames
+    {
+        get { return !File.Exists(NamesPath) || File.ReadAllText(NamesPath).Trim() != "no"; }
+        set { Directory.CreateDirectory(Folder); File.WriteAllText(NamesPath, value ? "yes" : "no"); }
+    }
+
+    public static bool EveryScreen
+    {
+        get { return !File.Exists(EveryScreenPath) || File.ReadAllText(EveryScreenPath).Trim() != "no"; }
+        set { Directory.CreateDirectory(Folder); File.WriteAllText(EveryScreenPath, value ? "yes" : "no"); }
+    }
 
     public static bool Exist { get { return File.Exists(FilePath); } }
 
@@ -74,25 +122,28 @@ static class Settings
         File.WriteAllLines(FilePath, clocks.Select(c => c.Label + "|" + c.ZoneId));
     }
 
-    // Where the user dragged the clock to, or null for the default corner
-    public static Point? Position
+    // Where the user dragged the clocks to. Each belongs to the screen it lies on.
+    public static List<Point> Positions
     {
         get
         {
-            if (!File.Exists(PositionPath)) return null;
-            var parts = File.ReadAllText(PositionPath).Split('|');
-            double left, top;
-            if (parts.Length == 2
-                && double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out left)
-                && double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out top))
-                return new Point(left, top);
-            return null;
+            var points = new List<Point>();
+            if (!File.Exists(PositionPath)) return points;
+            foreach (var line in File.ReadAllLines(PositionPath))
+            {
+                var parts = line.Split('|');
+                double left, top;
+                if (parts.Length == 2
+                    && double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out left)
+                    && double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out top))
+                    points.Add(new Point(left, top));
+            }
+            return points;
         }
         set
         {
-            if (value == null) { if (File.Exists(PositionPath)) File.Delete(PositionPath); return; }
             Directory.CreateDirectory(Folder);
-            File.WriteAllText(PositionPath, string.Format(CultureInfo.InvariantCulture, "{0}|{1}", value.Value.X, value.Value.Y));
+            File.WriteAllLines(PositionPath, value.Select(p => string.Format(CultureInfo.InvariantCulture, "{0}|{1}", p.X, p.Y)));
         }
     }
 
@@ -101,6 +152,10 @@ static class Settings
         if (!Directory.Exists(Folder)) return;
         File.Delete(FilePath);
         File.Delete(PositionPath);
+        File.Delete(ShowAgainPath);
+        File.Delete(EveryScreenPath);
+        File.Delete(DatePath);
+        File.Delete(NamesPath);
         if (Directory.Exists(Folder) && !Directory.EnumerateFileSystemEntries(Folder).Any()) Directory.Delete(Folder);
     }
 }
@@ -173,17 +228,33 @@ static class Installer
     }
 }
 
-class ChooseClocksWindow : Window
+class SettingsWindow : Window
 {
     readonly ListBox list = new ListBox { Height = 130 };
     readonly TextBox label = new TextBox { Padding = new Thickness(4) };
     readonly ComboBox zones = new ComboBox { DisplayMemberPath = "DisplayName", IsTextSearchEnabled = true };
 
+    readonly CheckBox showAgain = new CheckBox { Content = "Show the clock again after", VerticalAlignment = VerticalAlignment.Center };
+    readonly TextBox amount = new TextBox { Width = 50, Padding = new Thickness(4), Margin = new Thickness(8, 0, 8, 0), TextAlignment = TextAlignment.Right };
+
+    readonly ComboBox unit = new ComboBox { ItemsSource = new[] { "seconds", "minutes" }, MinWidth = 90, VerticalContentAlignment = VerticalAlignment.Center };
+
+    readonly CheckBox everyScreen = new CheckBox { Content = "Show a clock on every screen" };
+
+    // Same order as Settings.DateFormats
+    readonly ComboBox date = new ComboBox { ItemsSource = new[] { "Time only", "Time and day (Thu 31)", "Time, day and month (Thu 31 Dec)" } };
+
+    readonly CheckBox names = new CheckBox { Content = "Show names, for example India", Margin = new Thickness(0, 8, 0, 0) };
+
+    public bool ShowNames { get { return names.IsChecked == true; } }
+    public string DateFormat { get { return Settings.DateFormats[date.SelectedIndex]; } }
+    public bool EveryScreen { get { return everyScreen.IsChecked == true; } }
+    public int ShowAgainSeconds { get; private set; }
     public IEnumerable<Clock> Clocks { get { return list.Items.Cast<Clock>(); } }
 
-    public ChooseClocksWindow(IEnumerable<Clock> clocks)
+    public SettingsWindow(IEnumerable<Clock> clocks)
     {
-        Title = "Choose clocks";
+        Title = "World Clock settings";
         Width = 460;
         SizeToContent = SizeToContent.Height;
         ResizeMode = ResizeMode.NoResize;
@@ -209,6 +280,36 @@ class ChooseClocksWindow : Window
         var add = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
         add.Children.Add(Button("Add", AddClock));
         panel.Children.Add(add);
+
+        date.SelectedIndex = Array.IndexOf(Settings.DateFormats, Settings.DateFormat);
+        System.Windows.Automation.AutomationProperties.SetName(date, "What to show");
+        panel.Children.Add(Caption("What to show", 16));
+        panel.Children.Add(date);
+        names.IsChecked = Settings.ShowNames;
+        panel.Children.Add(names);
+        panel.Children.Add(Caption("Point at the clock to see anything hidden here.", 6));
+
+        int current = Settings.ShowAgainSeconds;
+        showAgain.IsChecked = current > 0;
+        if (current == 0) current = 5 * 60;
+        bool wholeMinutes = current % 60 == 0;
+        amount.Text = (wholeMinutes ? current / 60 : current).ToString(CultureInfo.InvariantCulture);
+        unit.SelectedItem = wholeMinutes ? "minutes" : "seconds";
+        System.Windows.Automation.AutomationProperties.SetName(amount, "Time");
+        System.Windows.Automation.AutomationProperties.SetName(unit, "Unit");
+        panel.Children.Add(Caption("When you hide the clock", 16));
+        var again = new StackPanel { Orientation = Orientation.Horizontal };
+        again.Children.Add(showAgain);
+        foreach (var box in new Control[] { amount, unit })
+        {
+            box.SetBinding(IsEnabledProperty, new System.Windows.Data.Binding("IsChecked") { Source = showAgain });
+            again.Children.Add(box);
+        }
+        panel.Children.Add(again);
+
+        everyScreen.IsChecked = Settings.EveryScreen;
+        panel.Children.Add(Caption("If you have more than one screen", 16));
+        panel.Children.Add(everyScreen);
 
         var bottom = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 16, 0, 0) };
         var save = Button("Save", SaveAndClose);
@@ -245,6 +346,19 @@ class ChooseClocksWindow : Window
     {
         if (zones.SelectedItem != null) AddClock();  // picked a zone but did not press Add
         if (list.Items.Count == 0) { MessageBox.Show(this, "Add at least one clock.", Title); return; }
+        int wait = 0;
+        if (showAgain.IsChecked == true)
+        {
+            int unitSeconds = (string)unit.SelectedItem == "minutes" ? 60 : 1;
+            int most = Settings.MaxShowAgainSeconds / unitSeconds;
+            if (!int.TryParse(amount.Text.Trim(), out wait) || wait < 1 || wait > most)
+            {
+                MessageBox.Show(this, "Enter a whole number of " + unit.SelectedItem + " from 1 to " + most + ".", Title);
+                return;
+            }
+            wait *= unitSeconds;
+        }
+        ShowAgainSeconds = wait;
         DialogResult = true;
     }
 
@@ -260,23 +374,34 @@ class ChooseClocksWindow : Window
     }
 }
 
+// One clock on one screen
 class ClockWindow : Window
 {
     readonly Grid grid = new Grid();
+    readonly List<Rect> screens;  // the screens this clock may be on
+    readonly Rect workArea;  // its usual screen without the taskbar
+    readonly List<TextBlock> times = new List<TextBlock>(), days = new List<TextBlock>();
     List<Clock> clocks;
-    ChooseClocksWindow chooser;
-    int lastMinute = -1;
+    string dateFormat;  // what is showing now; pointing at the clock shows everything
+    bool showNames, expanded, dragging;
+    double compactLeft, compactWidth;
+    DateTime hiddenAt;
 
-    public ClockWindow()
+    public ClockWindow(List<Clock> clocks, List<Rect> screens, Rect workArea, Action openSettings, Action exit)
     {
+        this.screens = screens;
+        this.workArea = workArea;
         Title = Program.Name;
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
         Background = Brushes.Transparent;
         Topmost = true;
         ShowInTaskbar = false;
+        ShowActivated = false;  // never take the keyboard away from the app being used
         ResizeMode = ResizeMode.NoResize;
         SizeToContent = SizeToContent.WidthAndHeight;
+        MinWidth = SystemParameters.MinimumWindowWidth;  // Windows starts it at least this wide; keep it so
+        grid.HorizontalAlignment = HorizontalAlignment.Center;
         FontFamily = new FontFamily("Segoe UI");
         var layers = new Grid();
         layers.Children.Add(new Border { Background = Brush("#F01E2430"), CornerRadius = new CornerRadius(12), Padding = new Thickness(16, 10, 30, 10), Child = grid });
@@ -284,20 +409,26 @@ class ClockWindow : Window
         Content = layers;
 
         for (int i = 0; i < 3; i++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        ShowClocks(Settings.Load());
+        ShowClocks(clocks);
 
         var menu = new ContextMenu();
-        AddItem(menu, "Choose clocks...", ChooseClocks);
+        AddItem(menu, "Settings...", openSettings);
         AddItem(menu, "Hide clock", Hide);
-        AddItem(menu, "Exit", Close);
+        AddItem(menu, "Exit", exit);
         ContextMenu = menu;
         MouseLeftButtonDown += (s, e) =>
         {
             double left = Left, top = Top;
+            dragging = true;
             DragMove();  // returns when the mouse button is released
-            if (Left != left || Top != top) Settings.Position = new Point(Left, Top);
+            dragging = false;
+            if (Left != left || Top != top) SavePlace();
+            if (!IsMouseOver) Collapse();
         };
+        MouseEnter += (s, e) => Expand();
+        MouseLeave += (s, e) => Collapse();
         ContentRendered += (s, e) => PlaceClock();
+        IsVisibleChanged += (s, e) => { if (!IsVisible) { hiddenAt = DateTime.UtcNow; Collapse(); } };
     }
 
     // Small button in the top right corner: one click gets the clock out of the way
@@ -336,16 +467,42 @@ class ClockWindow : Window
     void ShowClocks(List<Clock> newClocks)
     {
         clocks = newClocks;
+        dateFormat = expanded ? Settings.DateFormats.Last() : Settings.DateFormat;
+        showNames = expanded || Settings.ShowNames;
         grid.Children.Clear();
         grid.RowDefinitions.Clear();
+        times.Clear();
+        days.Clear();
         for (int row = 0; row < clocks.Count; row++)
         {
             grid.RowDefinitions.Add(new RowDefinition());
-            Cell(row, 0, 13, "#B8C2D3", 70).Text = clocks[row].Label;
-            clocks[row].Time = Cell(row, 1, 20, "#FFFFFF", 98);
-            clocks[row].Day = Cell(row, 2, 12, "#B8C2D3", 52);
+            if (showNames) Cell(row, 0, 13, "#B8C2D3", 70).Text = clocks[row].Label;
+            times.Add(Cell(row, 1, 20, "#FFFFFF", showNames ? 98 : 0));
+            if (dateFormat != "") days.Add(Cell(row, 2, 12, "#B8C2D3", dateFormat == "ddd d" ? 52 : 82));
         }
         UpdateTimes();
+    }
+
+    // While the mouse is on the clock, show the names and dates that Settings hides.
+    // It grows to the left, so the hide button stays where it was.
+    void Expand()
+    {
+        if (expanded || dragging || (showNames && dateFormat == Settings.DateFormats.Last())) return;
+        compactLeft = Left;
+        compactWidth = ActualWidth;
+        expanded = true;
+        ShowClocks(clocks);
+        UpdateLayout();
+        MoveInside(CurrentScreen(), new Point(compactLeft + compactWidth - ActualWidth, Top));
+    }
+
+    void Collapse()
+    {
+        if (!expanded || dragging) return;
+        expanded = false;
+        ShowClocks(clocks);
+        UpdateLayout();
+        Left = compactLeft;
     }
 
     TextBlock Cell(int row, int column, double size, string color, double minWidth)
@@ -365,63 +522,56 @@ class ClockWindow : Window
 
     public void UpdateTimes()
     {
-        var utc = DateTime.UtcNow;
-        if (utc.Minute != lastMinute)
+        for (int i = 0; i < times.Count; i++)
         {
-            lastMinute = utc.Minute;
-            TimeZoneInfo.ClearCachedData();  // notice when the PC's own time zone changes, e.g. when travelling
-        }
-        foreach (var c in clocks)
-        {
-            var now = TimeZoneInfo.ConvertTimeFromUtc(utc, c.Zone);
-            c.Time.Text = now.ToString("h:mm tt", CultureInfo.InvariantCulture);
-            c.Day.Text = now.ToString("ddd d", CultureInfo.InvariantCulture);
+            var now = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, clocks[i].Zone);
+            times[i].Text = now.ToString("h:mm tt", CultureInfo.InvariantCulture);
+            if (dateFormat != "") days[i].Text = now.ToString(dateFormat, CultureInfo.InvariantCulture);
         }
     }
 
-    public void ShowClock() { Show(); WindowState = WindowState.Normal; Activate(); }
+    // Brings a hidden clock back once the chosen time has passed; 0 means never
+    public void ShowAgainIfDue(int seconds)
+    {
+        if (!IsVisible && seconds > 0 && DateTime.UtcNow - hiddenAt >= TimeSpan.FromSeconds(seconds)) Show();
+    }
 
-    public void ToggleClock() { if (IsVisible) Hide(); else ShowClock(); }
-
-    void PlaceClock()
+    // Puts the clock where it was last dragged to, or else in the corner.
+    // A saved place on a screen that is no longer connected is ignored.
+    public void PlaceClock()
     {
         UpdateLayout();
-        var saved = Settings.Position;
-        var screens = new Rect(SystemParameters.VirtualScreenLeft, SystemParameters.VirtualScreenTop,
-            SystemParameters.VirtualScreenWidth, SystemParameters.VirtualScreenHeight);
-        // Ignore a saved place that is off screen, e.g. after unplugging a monitor
-        if (saved != null && screens.Contains(new Rect(saved.Value, new Size(ActualWidth, ActualHeight))))
+        var saved = Settings.Positions.Where(p => screens.Any(s => s.Contains(p))).ToList();
+        if (saved.Count > 0)
         {
-            Left = saved.Value.X;
-            Top = saved.Value.Y;
+            MoveInside(screens.First(s => s.Contains(saved.Last())), saved.Last());
             return;
         }
-        MoveToCorner();
+        Left = workArea.Right - ActualWidth - 16;
+        Top = workArea.Bottom - ActualHeight - 16;
     }
 
-    public void ResetPosition() { Settings.Position = null; MoveToCorner(); }
-
-    void MoveToCorner()
+    void SavePlace()
     {
-        UpdateLayout();
-        Left = SystemParameters.WorkArea.Right - ActualWidth - 16;
-        Top = SystemParameters.WorkArea.Bottom - ActualHeight - 16;
+        MoveInside(CurrentScreen(), new Point(Left, Top));
+        if (expanded) compactLeft = Left + ActualWidth - compactWidth;
+        var places = Settings.Positions;
+        places.RemoveAll(p => screens.Any(s => s.Contains(p)));
+        places.Add(new Point(expanded ? compactLeft : Left, Top));
+        Settings.Positions = places;
     }
 
-    public void ChooseClocks()
+    Rect CurrentScreen()
     {
-        if (chooser != null) { chooser.Activate(); return; }
-        chooser = new ChooseClocksWindow(clocks);
-        try
-        {
-            if (chooser.ShowDialog() != true) return;
-            var chosen = chooser.Clocks.ToList();
-            Settings.Save(chosen);
-            ShowClocks(chosen);
-            ShowClock();
-            PlaceClock();
-        }
-        finally { chooser = null; }
+        var middle = new Point(Left + ActualWidth / 2, Top + ActualHeight / 2);
+        return screens.Where(s => s.Contains(middle)).DefaultIfEmpty(screens[0]).First();
+    }
+
+    // Keeps the whole clock visible on the screen
+    void MoveInside(Rect screen, Point place)
+    {
+        Left = Math.Max(screen.Left, Math.Min(place.X, screen.Right - ActualWidth));
+        Top = Math.Max(screen.Top, Math.Min(place.Y, screen.Bottom - ActualHeight));
     }
 
     public void SavePicture(string path)
@@ -434,10 +584,109 @@ class ClockWindow : Window
     }
 }
 
+// All the clocks together: one per screen, plus what the tray menu does
+class ClockGroup
+{
+    readonly Action exit;
+    readonly List<ClockWindow> windows = new List<ClockWindow>();
+    List<Clock> clocks = Settings.Load();
+    int showAgainSeconds = Settings.ShowAgainSeconds;
+    bool everyScreen = Settings.EveryScreen;
+    SettingsWindow settings;
+    string screenLayout;
+    int lastMinute = -1;
+
+    public ClockGroup(Action exit)
+    {
+        this.exit = exit;
+        OpenWindows();
+    }
+
+    // Windows Forms gives screens in pixels, WPF windows use units scaled by the main screen
+    static Rect Scaled(System.Drawing.Rectangle r)
+    {
+        double scale = Forms.Screen.PrimaryScreen.Bounds.Width / SystemParameters.PrimaryScreenWidth;
+        return new Rect(r.X / scale, r.Y / scale, r.Width / scale, r.Height / scale);
+    }
+
+    static string ScreenLayout()
+    {
+        return string.Join(";", Forms.Screen.AllScreens.Select(s => s.Bounds + "/" + s.WorkingArea));
+    }
+
+    public static ClockWindow MainScreenClock(List<Clock> clocks, Action openSettings, Action exit)
+    {
+        var anywhere = Forms.Screen.AllScreens.Select(s => Scaled(s.Bounds)).ToList();
+        return new ClockWindow(clocks, anywhere, SystemParameters.WorkArea, openSettings, exit);
+    }
+
+    void OpenWindows()
+    {
+        foreach (var w in windows) w.Close();
+        windows.Clear();
+        screenLayout = ScreenLayout();
+        if (everyScreen)
+            foreach (var screen in Forms.Screen.AllScreens)
+                windows.Add(new ClockWindow(clocks, new List<Rect> { Scaled(screen.Bounds) }, Scaled(screen.WorkingArea), OpenSettings, exit));
+        else
+            windows.Add(MainScreenClock(clocks, OpenSettings, exit));
+        ShowAll();
+    }
+
+    public void ShowAll() { foreach (var w in windows) w.Show(); }
+    public void HideAll() { foreach (var w in windows) w.Hide(); }
+    public void Toggle() { if (windows.Any(w => w.IsVisible)) HideAll(); else ShowAll(); }
+
+    public void ResetPositions()
+    {
+        Settings.Positions = new List<Point>();
+        ShowAll();
+        foreach (var w in windows) w.PlaceClock();
+    }
+
+    // Called every second
+    public void Tick()
+    {
+        int minute = DateTime.UtcNow.Minute;
+        if (minute != lastMinute)
+        {
+            lastMinute = minute;
+            TimeZoneInfo.ClearCachedData();  // notice when the PC's own time zone changes, e.g. when travelling
+        }
+        if (settings == null && ScreenLayout() != screenLayout) OpenWindows();  // screen plugged in, removed or rearranged
+        foreach (var w in windows)
+        {
+            w.UpdateTimes();
+            w.ShowAgainIfDue(showAgainSeconds);
+        }
+    }
+
+    public void OpenSettings()
+    {
+        if (settings != null) { settings.Activate(); return; }
+        settings = new SettingsWindow(clocks);
+        try
+        {
+            if (settings.ShowDialog() != true) return;
+            clocks = settings.Clocks.ToList();
+            Settings.Save(clocks);
+            Settings.ShowAgainSeconds = showAgainSeconds = settings.ShowAgainSeconds;
+            Settings.ShowNames = settings.ShowNames;
+            Settings.DateFormat = settings.DateFormat;
+            Settings.EveryScreen = everyScreen = settings.EveryScreen;
+            OpenWindows();
+        }
+        finally { settings = null; }
+    }
+}
+
 static class Program
 {
     public const string Name = "World Clock";
     const string ShowSignal = @"Local\WorldClockShow", ExitSignal = @"Local\WorldClockExit";
+
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")] static extern bool TerminateProcess(IntPtr process, uint exitCode);
 
     [STAThread]
     static int Main(string[] args)
@@ -449,7 +698,7 @@ static class Program
             if (option == "--uninstall") { Installer.Uninstall(); return 0; }
             if (option == "--picture" && args.Length > 1)
             {
-                var w = new ClockWindow();
+                var w = ClockGroup.MainScreenClock(Settings.Load(), null, null);
                 w.ContentRendered += (s, e) => { w.SavePicture(args[1]); w.Close(); };
                 w.ShowDialog();
                 return 0;
@@ -465,6 +714,9 @@ static class Program
                 if (answer != MessageBoxResult.No) return 0;
             }
             Run();
+            // Everything is saved and the tray icon is gone. End here rather than through the normal .NET
+            // shutdown, where a late window message can crash the process (0xC0020001, seen on exit).
+            TerminateProcess(GetCurrentProcess(), 0);
             return 0;
         }
         catch (Exception ex)
@@ -483,20 +735,20 @@ static class Program
         {
             if (!isFirst) { showSignal.Set(); return; }
 
-            var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
-            var window = new ClockWindow();
+            var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            var group = new ClockGroup(app.Shutdown);
 
             var menu = new Forms.ContextMenuStrip();
-            menu.Items.Add("Show clock", null, (s, e) => window.ShowClock());
-            menu.Items.Add("Hide clock", null, (s, e) => window.Hide());
-            menu.Items.Add("Reset position", null, (s, e) => { window.ShowClock(); window.ResetPosition(); });
-            menu.Items.Add("Choose clocks...", null, (s, e) => window.ChooseClocks());
+            menu.Items.Add("Show clock", null, (s, e) => group.ShowAll());
+            menu.Items.Add("Hide clock", null, (s, e) => group.HideAll());
+            menu.Items.Add("Reset position", null, (s, e) => group.ResetPositions());
+            menu.Items.Add("Settings...", null, (s, e) => group.OpenSettings());
             var autoStart = new Forms.ToolStripMenuItem("Open when I sign in");
             autoStart.Click += (s, e) => Installer.AutoStart = !Installer.AutoStart;
             if (Installer.RunningInstalled) menu.Items.Add(autoStart);
             menu.Opening += (s, e) => autoStart.Checked = Installer.AutoStart;
             menu.Items.Add("-");
-            menu.Items.Add("Exit", null, (s, e) => window.Close());
+            menu.Items.Add("Exit", null, (s, e) => app.Shutdown());
 
             using (var icon = Assembly.GetExecutingAssembly().GetManifestResourceStream("WorldClock.ico"))
             using (var tray = new Forms.NotifyIcon())
@@ -504,19 +756,19 @@ static class Program
                 tray.Icon = new System.Drawing.Icon(icon, Forms.SystemInformation.SmallIconSize);
                 tray.Text = Name;
                 tray.ContextMenuStrip = menu;
-                tray.MouseClick += (s, e) => { if (e.Button == Forms.MouseButtons.Left) window.ToggleClock(); };
+                tray.MouseClick += (s, e) => { if (e.Button == Forms.MouseButtons.Left) group.Toggle(); };
                 tray.Visible = true;
 
                 var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
                 timer.Tick += (s, e) =>
                 {
-                    window.UpdateTimes();
-                    if (showSignal.WaitOne(0)) window.ShowClock();
+                    group.Tick();
+                    if (showSignal.WaitOne(0)) group.ShowAll();
                     if (exitSignal.WaitOne(0)) app.Shutdown();
                 };
                 timer.Start();
-                if (!Settings.Exist) window.Dispatcher.BeginInvoke(new Action(window.ChooseClocks), DispatcherPriority.ApplicationIdle);
-                app.Run(window);
+                if (!Settings.Exist) app.Dispatcher.BeginInvoke(new Action(group.OpenSettings), DispatcherPriority.ApplicationIdle);
+                app.Run();
                 tray.Visible = false;
             }
         }
